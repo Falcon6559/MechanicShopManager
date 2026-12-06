@@ -1,0 +1,62 @@
+name: Build installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart("v") } else { $v = "0.0.0-dev" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Stamp version into the program
+        run: python scripts/set_version.py "${{ steps.ver.outputs.version }}" "${{ github.repository }}"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build the exe
+        run: python -m PyInstaller --noconfirm --clean --windowed --name MechanicShopManager --icon app.ico --collect-all bleak --hidden-import serial.tools.list_ports MechanicShopManager.py
+
+      - name: Check the exe exists
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/MechanicShopManager/MechanicShopManager.exe")) { Write-Error "exe missing"; exit 1 }
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.ver.outputs.version }}" installer.iss'
+
+      - name: Save installer as a download (every run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MechanicShopManager_Setup
+          path: installer_output/MechanicShopManager_Setup.exe
+
+      - name: Publish to the Releases page (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer_output/MechanicShopManager_Setup.exe
+          generate_release_notes: true
